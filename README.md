@@ -1,0 +1,1 @@
+#smartnote AI
