@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import './style.css'
 
 const HISTORY_KEY = 'smartnote-analysis-history'
 const FOLDERS_KEY = 'smartnote-folders'
+const TASKS_KEY = 'smartnote-tasks'
 const MAX_NOTE_LENGTH = 10_000
 const DAY = 86_400_000
 
@@ -209,11 +210,94 @@ function Quiz({ questions, onFinish }) {
   )
 }
 
+function StylusPad({ value, onChange }) {
+  const canvasRef = useRef(null)
+  const drawingRef = useRef(false)
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas || !value) return
+    const context = canvas.getContext('2d')
+    const image = new Image()
+    image.onload = () => context.drawImage(image, 0, 0, canvas.width, canvas.height)
+    image.src = value
+  }, [value])
+
+  function point(event) {
+    const canvas = canvasRef.current
+    const bounds = canvas.getBoundingClientRect()
+    return {
+      x: (event.clientX - bounds.left) * (canvas.width / bounds.width),
+      y: (event.clientY - bounds.top) * (canvas.height / bounds.height),
+    }
+  }
+
+  function beginStroke(event) {
+    const canvas = canvasRef.current
+    const context = canvas.getContext('2d')
+    const position = point(event)
+    drawingRef.current = true
+    canvas.setPointerCapture(event.pointerId)
+    context.beginPath()
+    context.moveTo(position.x, position.y)
+    context.strokeStyle = '#f0a38e'
+    context.lineWidth = event.pointerType === 'pen' ? 3 : 4
+    context.lineCap = 'round'
+    context.lineJoin = 'round'
+  }
+
+  function continueStroke(event) {
+    if (!drawingRef.current) return
+    const canvas = canvasRef.current
+    const context = canvas.getContext('2d')
+    const position = point(event)
+    context.lineTo(position.x, position.y)
+    context.stroke()
+  }
+
+  function finishStroke() {
+    if (!drawingRef.current) return
+    drawingRef.current = false
+    onChange(canvasRef.current.toDataURL('image/png'))
+  }
+
+  function clearPad() {
+    const canvas = canvasRef.current
+    canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height)
+    onChange('')
+  }
+
+  return (
+    <section className="stylus-section" aria-labelledby="stylus-title">
+      <div className="stylus-heading">
+        <div>
+          <h2 id="stylus-title">Handwriting pad</h2>
+          <p>Write or sketch with a stylus, touch, or mouse.</p>
+        </div>
+        <button className="text-button stylus-clear" type="button" onClick={clearPad}>Clear</button>
+      </div>
+      <canvas
+        ref={canvasRef}
+        className="stylus-canvas"
+        width="960"
+        height="240"
+        aria-label="Handwriting pad. Draw with a stylus, finger, or mouse."
+        onPointerDown={beginStroke}
+        onPointerMove={continueStroke}
+        onPointerUp={finishStroke}
+        onPointerCancel={finishStroke}
+      />
+      <p className="stylus-note">Your sketch is saved with the analysis. Handwriting is not converted to text.</p>
+    </section>
+  )
+}
+
 function App() {
   const [page, setPage] = useState('notes')
   const [notes, setNotes] = useState('')
   const [history, setHistory] = useState(() => readList(HISTORY_KEY, []))
   const [folders, setFolders] = useState(() => readList(FOLDERS_KEY, STARTER_FOLDERS))
+  const [tasks, setTasks] = useState(() => readList(TASKS_KEY, []))
   const [result, setResult] = useState(null)
   const [error, setError] = useState('')
   const [isLoading, setIsLoading] = useState(false)
@@ -222,7 +306,10 @@ function App() {
   const [showFolderForm, setShowFolderForm] = useState(false)
   const [folderName, setFolderName] = useState('')
   const [folderId, setFolderId] = useState('')
+  const [drawing, setDrawing] = useState('')
   const [saveFailed, setSaveFailed] = useState(false)
+  const [taskTitle, setTaskTitle] = useState('')
+  const [taskPriority, setTaskPriority] = useState('medium')
 
   useEffect(() => {
     try {
@@ -237,7 +324,16 @@ function App() {
     try { localStorage.setItem(FOLDERS_KEY, JSON.stringify(folders)) } catch { /* storage can be unavailable */ }
   }, [folders])
 
+  useEffect(() => {
+    try { localStorage.setItem(TASKS_KEY, JSON.stringify(tasks)) } catch { /* storage can be unavailable */ }
+  }, [tasks])
+
   const dueNotes = history.filter(isDue)
+  const sortedTasks = useMemo(() => [...tasks].sort((a, b) => {
+    if (a.completed !== b.completed) return Number(a.completed) - Number(b.completed)
+    const rank = { high: 0, medium: 1, low: 2 }
+    return rank[a.priority] - rank[b.priority]
+  }), [tasks])
 
   const shownNotes = useMemo(() => {
     const source = history.length > 0 ? history : SAMPLE_NOTES
@@ -256,6 +352,7 @@ function App() {
     setResult(null)
     setError('')
     setFolderId(selectedFolder || folders[0]?.id || '')
+    setDrawing('')
   }
 
   async function handleAnalyze(event) {
@@ -285,6 +382,7 @@ function App() {
         created_at: existing?.created_at || data.created_at || new Date().toISOString(),
         title: data.title || makeTitle(cleanNotes),
         notes: cleanNotes,
+        drawing,
         folder_id: folderId || folders[0]?.id || null,
       }
 
@@ -312,6 +410,7 @@ function App() {
   function openSavedAnalysis(item) {
     setResult(item)
     setNotes(item.notes || '')
+    setDrawing(item.drawing || '')
     setFolderId(item.folder_id || folders[0]?.id || '')
     setError('')
     setPage('analysis')
@@ -321,6 +420,23 @@ function App() {
     if (!window.confirm(`Delete "${item.title}"? This cannot be undone.`)) return
     setHistory((current) => current.filter((entry) => entry.id !== item.id))
     if (result?.id === item.id) setResult(null)
+  }
+
+  function addTask(event) {
+    event.preventDefault()
+    const title = taskTitle.trim()
+    if (!title) return
+    setTasks((current) => [...current, { id: newId(), title, priority: taskPriority, completed: false }])
+    setTaskTitle('')
+    setTaskPriority('medium')
+  }
+
+  function toggleTask(id) {
+    setTasks((current) => current.map((task) => task.id === id ? { ...task, completed: !task.completed } : task))
+  }
+
+  function deleteTask(id) {
+    setTasks((current) => current.filter((task) => task.id !== id))
   }
 
   function addFolder(event) {
@@ -342,6 +458,7 @@ function App() {
       return
     }
     setNotes(item.notes)
+    setDrawing('')
     setResult(null)
     setError('')
     setFolderId(item.folder_id)
@@ -371,6 +488,10 @@ function App() {
           <button className={`nav-item ${page === 'history' ? 'is-active' : ''}`} onClick={() => setPage('history')}>
             <span className="nav-symbol history-symbol" aria-hidden="true">◷</span> History
             <span className="nav-count">{history.length}</span>
+          </button>
+          <button className={`nav-item ${page === 'tasks' ? 'is-active' : ''}`} onClick={() => setPage('tasks')}>
+            <span className="nav-symbol" aria-hidden="true">✓</span> To-do list
+            <span className="nav-count">{tasks.filter((task) => !task.completed).length}</span>
           </button>
         </nav>
 
@@ -504,6 +625,7 @@ function App() {
                 placeholder="Paste lecture notes or study material here..."
                 rows={10}
               />
+              <StylusPad value={drawing} onChange={setDrawing} />
               <label className="folder-picker">
                 Save in
                 <select value={folderId} onChange={(event) => setFolderId(event.target.value)}>
@@ -538,6 +660,12 @@ function App() {
                   <section className="result-section">
                     <h3>Key points</h3>
                     <ul className="key-points">{result.key_points.map((point, index) => <li key={`${index}-${point}`}>{point}</li>)}</ul>
+                  </section>
+                )}
+                {result.drawing && (
+                  <section className="result-section">
+                    <h3>Handwriting sketch</h3>
+                    <img className="saved-sketch" src={result.drawing} alt="Handwritten sketch saved with these notes" />
                   </section>
                 )}
                 {result.quiz_questions?.length > 0 && (
@@ -580,6 +708,46 @@ function App() {
                   </article>
                 ))}
               </div>
+            )}
+          </section>
+        )}
+
+        {page === 'tasks' && (
+          <section className="page-content" id="todo-list">
+            <div className="page-heading">
+              <p className="eyebrow">WORKSPACE / TASKS</p>
+              <h1>To-do list</h1>
+              <p className="page-description">Keep your next study steps clear and sorted by priority.</p>
+            </div>
+            <form className="task-form" onSubmit={addTask}>
+              <label className="sr-only" htmlFor="task-title">Task</label>
+              <input id="task-title" value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} placeholder="Add a study task…" maxLength={120} required />
+              <label className="sr-only" htmlFor="task-priority">Priority</label>
+              <select id="task-priority" value={taskPriority} onChange={(event) => setTaskPriority(event.target.value)}>
+                <option value="high">High priority</option>
+                <option value="medium">Medium priority</option>
+                <option value="low">Low priority</option>
+              </select>
+              <button className="primary-button" type="submit">＋ Add task</button>
+            </form>
+            {sortedTasks.length === 0 ? (
+              <div className="empty-state task-empty-state">
+                <h2>Nothing on your list yet</h2>
+                <p>Add a study task and choose how important it is.</p>
+              </div>
+            ) : (
+              <ul className="task-list">
+                {sortedTasks.map((task) => (
+                  <li className={`task-row ${task.completed ? 'task-completed' : ''}`} key={task.id}>
+                    <label className="task-check-label">
+                      <input type="checkbox" checked={task.completed} onChange={() => toggleTask(task.id)} aria-label={`${task.completed ? 'Reopen' : 'Complete'} ${task.title}`} />
+                      <span>{task.title}</span>
+                    </label>
+                    <span className={`priority-badge priority-${task.priority}`}>{task.priority} priority</span>
+                    <button className="delete-button" type="button" onClick={() => deleteTask(task.id)} aria-label={`Remove ${task.title}`}>Remove</button>
+                  </li>
+                ))}
+              </ul>
             )}
           </section>
         )}
