@@ -470,8 +470,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 body { background: #14211e; color: #f4eee7; }
 .sidebar { background: #30231d; border-color: #493a31; }
 .topbar { background: #182521; border-color: #394943; color: #c9c1ba; }
-.topbar-title, h1, h2, h3 { color: #f4eee7; }
-.topbar-title span { color: #f0a38e; }
+.topbar-title, .topbar-title span { color: #f0a38e; }
+h1, h2, h3 { color: #f4eee7; }
 .topbar-context, .page-description, .section-heading-row p, .notes-count { color: #c4b9ae; }
 .nav-heading, .eyebrow { color: #c9bdb1; }
 .nav-item { color: #e5dcd3; }
