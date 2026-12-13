@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import './style.css'
 
 const HISTORY_KEY = 'smartnote-analysis-history'
 const FOLDERS_KEY = 'smartnote-folders'
 const MAX_NOTE_LENGTH = 10_000
+const DAY = 86_400_000
 
 const STARTER_FOLDERS = [
   { id: 'class-notes', name: 'Class Notes', tone: 'blue' },
@@ -26,7 +28,7 @@ const SAMPLE_NOTES = [
     folder_id: 'class-notes',
     summary: 'An operating system manages hardware, memory, files, and processes. It gives applications a consistent way to use computer resources.',
     notes: 'An operating system manages computer hardware and software resources. Its main responsibilities include process scheduling, memory management, file systems, and device input and output. The kernel is the core part of the operating system and runs with privileged access.',
-    created_at: new Date(Date.now() - 86_400_000).toISOString(),
+    created_at: new Date(Date.now() - DAY).toISOString(),
     is_sample: true,
   },
   {
@@ -35,38 +37,104 @@ const SAMPLE_NOTES = [
     folder_id: 'exam-prep',
     summary: 'Relational databases organize information in tables. Keys connect records, while normalization reduces duplicated data.',
     notes: 'Relational databases store data in tables made up of rows and columns. A primary key uniquely identifies a row. A foreign key connects records across tables. Normalization structures tables to reduce duplication and update problems.',
-    created_at: new Date(Date.now() - 2 * 86_400_000).toISOString(),
+    created_at: new Date(Date.now() - 2 * DAY).toISOString(),
     is_sample: true,
   },
 ]
 
-function readLocalStorage(key, fallback) {
+const STOP_WORDS = new Set(['about', 'after', 'also', 'because', 'between', 'could', 'during', 'other', 'should', 'their', 'there', 'these', 'those', 'through', 'under', 'where', 'which', 'while', 'would'])
+
+function readList(key, fallback) {
   try {
     const saved = JSON.parse(localStorage.getItem(key) || 'null')
-    return saved ?? fallback
+    return Array.isArray(saved) ? saved : fallback
   } catch {
     return fallback
   }
 }
 
-function makeLocalAnalysis(notes) {
-  const sentences = notes
+// crypto.randomUUID only works on https or localhost
+function newId() {
+  return crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`
+}
+
+// Local date as YYYY-MM-DD, so two dates can be compared as text
+function dayString(date = new Date()) {
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+}
+
+function isDue(item) {
+  return Boolean(item.review_on) && item.review_on <= dayString()
+}
+
+function shuffle(list) {
+  const copy = [...list]
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1))
+    ;[copy[i], copy[j]] = [copy[j], copy[i]]
+  }
+  return copy
+}
+
+// Fill-in-the-blank questions made from the notes (English text only)
+function makeQuiz(sentences) {
+  const keywords = (text) => (text.match(/[A-Za-z]{5,}/g) || [])
+    .map((word) => word.toLowerCase())
+    .filter((word) => !STOP_WORDS.has(word))
+  const pool = [...new Set(sentences.flatMap(keywords))]
+  const used = new Set()
+  const questions = []
+
+  for (const sentence of sentences) {
+    const present = keywords(sentence)
+    const answer = present.filter((word) => !used.has(word)).sort((a, b) => b.length - a.length)[0]
+    const others = shuffle(pool.filter((word) => !present.includes(word))).slice(0, 3)
+    if (!answer || others.length < 3) continue
+    used.add(answer)
+    questions.push({
+      question: sentence.replace(new RegExp(`\\b${answer}\\b`, 'gi'), '_____'),
+      options: shuffle([answer, ...others]),
+      answer,
+    })
+    if (questions.length === 5) break
+  }
+  return questions
+}
+
+function splitSentences(notes) {
+  return notes
     .split(/(?<=[.!?])\s+|\n+/)
     .map((sentence) => sentence.trim())
     .filter(Boolean)
+}
 
-  const title = (sentences[0] || 'Untitled notes').replace(/[.!?]+$/, '').slice(0, 64)
+function makeTitle(notes) {
+  return (splitSentences(notes)[0] || 'Untitled notes').replace(/[.!?]+$/, '').slice(0, 64)
+}
 
+function makeLocalAnalysis(notes) {
+  const sentences = splitSentences(notes)
   return {
-    id: crypto.randomUUID(),
-    created_at: new Date().toISOString(),
-    title,
+    title: makeTitle(notes),
     summary: sentences.slice(0, 3).join(' ') || notes,
     key_points: sentences.slice(0, 5),
-    quiz_questions: [],
-    notes,
+    quiz_questions: makeQuiz(sentences),
     is_demo: true,
   }
+}
+
+async function requestAnalysis(apiBaseUrl, notes) {
+  const response = await fetch(`${apiBaseUrl}/analyze`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ notes }),
+    signal: AbortSignal.timeout(30_000),
+  })
+  // An error page may not be JSON, so do not let parsing crash the message
+  const data = await response.json().catch(() => null)
+  if (!response.ok || !data) throw new Error(data?.error || 'The analysis could not be completed.')
+  return { ...data, is_demo: false }
 }
 
 function formatDate(dateString, compact = false) {
@@ -97,11 +165,137 @@ function NoteIcon() {
   )
 }
 
+function Quiz({ questions, onFinish }) {
+  const [answers, setAnswers] = useState({})
+  const [checked, setChecked] = useState(false)
+
+  // Only questions that come with a correct answer can be scored
+  const scorable = questions.filter((q) => q.options?.includes(q.answer))
+  const score = questions.filter((q, i) => q.options?.includes(q.answer) && answers[i] === q.answer).length
+  const allAnswered = questions.every((q, i) => !q.options?.includes(q.answer) || answers[i])
+
+  function check() {
+    setChecked(true)
+    onFinish(score, scorable.length)
+  }
+
+  return (
+    <section className="result-section">
+      <h3>Test yourself</h3>
+      {questions.map((q, i) => (
+        <fieldset className="quiz-question" key={`${i}-${q.question}`} disabled={checked}>
+          <legend>{i + 1}. {q.question}</legend>
+          {q.options?.map((option) => {
+            const mark = !checked ? '' : option === q.answer ? 'is-right' : answers[i] === option ? 'is-wrong' : ''
+            return (
+              <label className={`quiz-option ${mark}`} key={option}>
+                <input type="radio" name={`q${i}`} checked={answers[i] === option} onChange={() => setAnswers({ ...answers, [i]: option })} />
+                <span>{option}</span>
+                {mark && <em>{mark === 'is-right' ? 'Correct' : 'Your answer'}</em>}
+              </label>
+            )
+          })}
+        </fieldset>
+      ))}
+      {scorable.length > 0 && (checked ? (
+        <div className="quiz-score" role="status">
+          <strong>{score} / {scorable.length}</strong>
+          <button type="button" className="text-button" onClick={() => { setAnswers({}); setChecked(false) }}>Try again</button>
+        </div>
+      ) : (
+        <button type="button" className="primary-button" onClick={check} disabled={!allAnswered}>Check answers</button>
+      ))}
+    </section>
+  )
+}
+
+function StylusPad({ value, onChange }) {
+  const canvasRef = useRef(null)
+  const drawingRef = useRef(false)
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas || !value) return
+    const context = canvas.getContext('2d')
+    const image = new Image()
+    image.onload = () => context.drawImage(image, 0, 0, canvas.width, canvas.height)
+    image.src = value
+  }, [value])
+
+  function point(event) {
+    const canvas = canvasRef.current
+    const bounds = canvas.getBoundingClientRect()
+    return {
+      x: (event.clientX - bounds.left) * (canvas.width / bounds.width),
+      y: (event.clientY - bounds.top) * (canvas.height / bounds.height),
+    }
+  }
+
+  function beginStroke(event) {
+    const canvas = canvasRef.current
+    const context = canvas.getContext('2d')
+    const position = point(event)
+    drawingRef.current = true
+    canvas.setPointerCapture(event.pointerId)
+    context.beginPath()
+    context.moveTo(position.x, position.y)
+    context.strokeStyle = '#f0a38e'
+    context.lineWidth = event.pointerType === 'pen' ? 3 : 4
+    context.lineCap = 'round'
+    context.lineJoin = 'round'
+  }
+
+  function continueStroke(event) {
+    if (!drawingRef.current) return
+    const canvas = canvasRef.current
+    const context = canvas.getContext('2d')
+    const position = point(event)
+    context.lineTo(position.x, position.y)
+    context.stroke()
+  }
+
+  function finishStroke() {
+    if (!drawingRef.current) return
+    drawingRef.current = false
+    onChange(canvasRef.current.toDataURL('image/png'))
+  }
+
+  function clearPad() {
+    const canvas = canvasRef.current
+    canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height)
+    onChange('')
+  }
+
+  return (
+    <section className="stylus-section" aria-labelledby="stylus-title">
+      <div className="stylus-heading">
+        <div>
+          <h2 id="stylus-title">Handwriting pad</h2>
+          <p>Write or sketch with a stylus, touch, or mouse.</p>
+        </div>
+        <button className="text-button stylus-clear" type="button" onClick={clearPad}>Clear</button>
+      </div>
+      <canvas
+        ref={canvasRef}
+        className="stylus-canvas"
+        width="960"
+        height="240"
+        aria-label="Handwriting pad. Draw with a stylus, finger, or mouse."
+        onPointerDown={beginStroke}
+        onPointerMove={continueStroke}
+        onPointerUp={finishStroke}
+        onPointerCancel={finishStroke}
+      />
+      <p className="stylus-note">Your sketch is saved with the analysis. Handwriting is not converted to text.</p>
+    </section>
+  )
+}
+
 function App() {
   const [page, setPage] = useState('notes')
   const [notes, setNotes] = useState('')
-  const [history, setHistory] = useState(() => readLocalStorage(HISTORY_KEY, []))
-  const [folders, setFolders] = useState(() => readLocalStorage(FOLDERS_KEY, STARTER_FOLDERS))
+  const [history, setHistory] = useState(() => readList(HISTORY_KEY, []))
+  const [folders, setFolders] = useState(() => readList(FOLDERS_KEY, STARTER_FOLDERS))
   const [result, setResult] = useState(null)
   const [error, setError] = useState('')
   const [isLoading, setIsLoading] = useState(false)
@@ -109,14 +303,24 @@ function App() {
   const [selectedFolder, setSelectedFolder] = useState(null)
   const [showFolderForm, setShowFolderForm] = useState(false)
   const [folderName, setFolderName] = useState('')
+  const [folderId, setFolderId] = useState('')
+  const [drawing, setDrawing] = useState('')
+  const [saveFailed, setSaveFailed] = useState(false)
 
   useEffect(() => {
-    try { localStorage.setItem(HISTORY_KEY, JSON.stringify(history)) } catch { /* storage can be unavailable */ }
+    try {
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(history))
+      setSaveFailed(false)
+    } catch {
+      setSaveFailed(true)
+    }
   }, [history])
 
   useEffect(() => {
     try { localStorage.setItem(FOLDERS_KEY, JSON.stringify(folders)) } catch { /* storage can be unavailable */ }
   }, [folders])
+
+  const dueNotes = history.filter(isDue)
 
   const shownNotes = useMemo(() => {
     const source = history.length > 0 ? history : SAMPLE_NOTES
@@ -124,7 +328,7 @@ function App() {
 
     return source.filter((item) => {
       const matchesFolder = !selectedFolder || item.folder_id === selectedFolder
-      const matchesQuery = !query || `${item.title} ${item.summary}`.toLowerCase().includes(query)
+      const matchesQuery = !query || `${item.title} ${item.summary} ${item.notes || ''}`.toLowerCase().includes(query)
       return matchesFolder && matchesQuery
     })
   }, [history, search, selectedFolder])
@@ -134,6 +338,8 @@ function App() {
     setNotes('')
     setResult(null)
     setError('')
+    setFolderId(selectedFolder || folders[0]?.id || '')
+    setDrawing('')
   }
 
   async function handleAnalyze(event) {
@@ -151,24 +357,24 @@ function App() {
 
     try {
       const apiBaseUrl = import.meta.env.VITE_API_BASE_URL?.replace(/\/$/, '')
-      let analysis
+      const data = apiBaseUrl
+        ? await requestAnalysis(apiBaseUrl, cleanNotes)
+        : makeLocalAnalysis(cleanNotes)
 
-      if (apiBaseUrl) {
-        const response = await fetch(`${apiBaseUrl}/analyze`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ notes: cleanNotes }),
-        })
-        const data = await response.json()
-        if (!response.ok) throw new Error(data.error || 'The analysis could not be completed.')
-        analysis = { ...data, notes: cleanNotes, is_demo: false }
-      } else {
-        analysis = makeLocalAnalysis(cleanNotes)
+      // If a saved note is open, update it instead of saving a copy
+      const existing = history.find((item) => item.id === result?.id)
+      const analysis = {
+        ...data,
+        id: existing?.id || data.id || newId(),
+        created_at: existing?.created_at || data.created_at || new Date().toISOString(),
+        title: data.title || makeTitle(cleanNotes),
+        notes: cleanNotes,
+        drawing,
+        folder_id: folderId || folders[0]?.id || null,
       }
 
-      analysis.folder_id = selectedFolder || folders[0]?.id || null
       setResult(analysis)
-      setHistory((currentHistory) => [analysis, ...currentHistory].slice(0, 10))
+      setHistory((current) => [analysis, ...current.filter((item) => item.id !== analysis.id)])
     } catch (requestError) {
       setError(requestError.message || 'Something went wrong. Please try again.')
     } finally {
@@ -176,16 +382,31 @@ function App() {
     }
   }
 
+  function saveScore(score, total) {
+    const percent = score / total
+    const days = percent < 0.6 ? 1 : percent < 0.8 ? 3 : 7
+    const update = {
+      last_score: score,
+      last_total: total,
+      review_on: dayString(new Date(Date.now() + days * DAY)),
+    }
+    setResult((current) => ({ ...current, ...update }))
+    setHistory((current) => current.map((item) => (item.id === result.id ? { ...item, ...update } : item)))
+  }
+
   function openSavedAnalysis(item) {
     setResult(item)
     setNotes(item.notes || '')
+    setDrawing(item.drawing || '')
+    setFolderId(item.folder_id || folders[0]?.id || '')
     setError('')
     setPage('analysis')
   }
 
-  function deleteSavedAnalysis(id) {
-    setHistory((currentHistory) => currentHistory.filter((item) => item.id !== id))
-    if (result?.id === id) setResult(null)
+  function deleteSavedAnalysis(item) {
+    if (!window.confirm(`Delete "${item.title}"? This cannot be undone.`)) return
+    setHistory((current) => current.filter((entry) => entry.id !== item.id))
+    if (result?.id === item.id) setResult(null)
   }
 
   function addFolder(event) {
@@ -194,30 +415,28 @@ function App() {
     if (!cleanName) return
 
     const tones = ['blue', 'coral', 'yellow', 'mint', 'lilac']
-    const folder = {
-      id: crypto.randomUUID(),
-      name: cleanName,
-      tone: tones[folders.length % tones.length],
-    }
+    const folder = { id: newId(), name: cleanName, tone: tones[folders.length % tones.length] }
     setFolders((currentFolders) => [...currentFolders, folder])
     setSelectedFolder(folder.id)
     setFolderName('')
     setShowFolderForm(false)
   }
 
-  function openSampleNote(item) {
+  function openNote(item) {
     if (!item.is_sample) {
       openSavedAnalysis(item)
       return
     }
     setNotes(item.notes)
+    setDrawing('')
     setResult(null)
     setError('')
-    setSelectedFolder(item.folder_id)
+    setFolderId(item.folder_id)
     setPage('analysis')
   }
 
   const selectedFolderName = folders.find((folder) => folder.id === selectedFolder)?.name
+  const isSavedOpen = history.some((item) => item.id === result?.id)
 
   return (
     <div className="app-shell">
@@ -260,6 +479,8 @@ function App() {
           <div className="profile-chip"><span className="profile-avatar">S</span><span>My workspace</span></div>
         </header>
 
+        {saveFailed && <p className="error-message" role="alert">This browser could not save your notes. Keep a copy before closing the page.</p>}
+
         {page === 'notes' && (
           <section className="page-content dashboard-page" id="my-notes">
             <div className="page-heading dashboard-heading">
@@ -270,6 +491,18 @@ function App() {
               </div>
               <button className="primary-button dashboard-new-button" onClick={beginNewAnalysis}>＋ <span>New Analysis</span></button>
             </div>
+
+            {dueNotes.length > 0 && (
+              <section className="due-panel" aria-labelledby="due-title">
+                <h2 id="due-title">Revise today ({dueNotes.length})</h2>
+                {dueNotes.map((item) => (
+                  <button className="due-row" key={item.id} onClick={() => openSavedAnalysis(item)}>
+                    <span>{item.title}</span>
+                    <small>Last score {item.last_score}/{item.last_total}</small>
+                  </button>
+                ))}
+              </section>
+            )}
 
             <section className="dashboard-section" aria-labelledby="folders-title">
               <div className="section-heading-row">
@@ -289,7 +522,6 @@ function App() {
                   >
                     <div className="folder-card-top">
                       <FolderIcon />
-                      <span className="folder-menu-mark" aria-hidden="true">•••</span>
                     </div>
                     <span className="folder-name">{folder.name}</span>
                     <span className="folder-meta">{history.filter((item) => item.folder_id === folder.id).length} saved notes</span>
@@ -320,14 +552,14 @@ function App() {
               ) : (
                 <div className="notes-grid">
                   {shownNotes.map((item, index) => (
-                    <button className={`note-card note-tone-${index % 4}`} key={item.id} onClick={() => openSampleNote(item)} style={{ '--card-delay': `${index * 60}ms` }}>
+                    <button className={`note-card note-tone-${index % 4}`} key={item.id} onClick={() => openNote(item)} style={{ '--card-delay': `${index * 60}ms` }}>
                       <div className="note-card-topline">
                         <span>{formatDate(item.created_at, true)}</span>
                         <NoteIcon />
                       </div>
                       <span className="note-card-title">{item.title}</span>
                       <span className="note-card-summary">{item.summary}</span>
-                      <span className="note-card-footer"><span className="note-status-dot" /> {item.is_sample ? 'Example note' : 'Saved analysis'}</span>
+                      <span className="note-card-footer"><span className="note-status-dot" /> {item.is_sample ? 'Example note' : item.last_total ? `Quiz ${item.last_score}/${item.last_total}` : 'Not tested yet'}</span>
                     </button>
                   ))}
                   <button className="create-note-card" onClick={beginNewAnalysis}>
@@ -345,8 +577,8 @@ function App() {
           <section className="page-content" id="new-analysis">
             <div className="page-heading">
               <p className="eyebrow">WORKSPACE / ANALYSIS</p>
-              <h1>New Analysis</h1>
-              <p className="page-description">Paste your notes to get a short summary and key points.</p>
+              <h1>{isSavedOpen ? 'Saved Analysis' : 'New Analysis'}</h1>
+              <p className="page-description">Paste your notes, read the key points, then test yourself.</p>
             </div>
 
             <form className="analysis-form" onSubmit={handleAnalyze}>
@@ -359,10 +591,17 @@ function App() {
                 placeholder="Paste lecture notes or study material here..."
                 rows={10}
               />
+              <StylusPad value={drawing} onChange={setDrawing} />
+              <label className="folder-picker">
+                Save in
+                <select value={folderId} onChange={(event) => setFolderId(event.target.value)}>
+                  {folders.map((folder) => <option key={folder.id} value={folder.id}>{folder.name}</option>)}
+                </select>
+              </label>
               <div className="form-footer">
                 <span className="character-count">{notes.length.toLocaleString()} / {MAX_NOTE_LENGTH.toLocaleString()}</span>
                 <button className="primary-button" type="submit" disabled={isLoading}>
-                  {isLoading ? 'Analysing…' : 'Analyse'} {!isLoading && <span aria-hidden="true">→</span>}
+                  {isLoading ? 'Analysing…' : isSavedOpen ? 'Update analysis' : 'Analyse'} {!isLoading && <span aria-hidden="true">→</span>}
                 </button>
               </div>
             </form>
@@ -389,17 +628,16 @@ function App() {
                     <ul className="key-points">{result.key_points.map((point, index) => <li key={`${index}-${point}`}>{point}</li>)}</ul>
                   </section>
                 )}
-                {result.quiz_questions?.length > 0 && (
+                {result.drawing && (
                   <section className="result-section">
-                    <h3>Review questions</h3>
-                    {result.quiz_questions.map((question, index) => (
-                      <div className="review-question" key={`${index}-${question.question}`}>
-                        <p>{question.question}</p>
-                        <ol type="A">{question.options?.map((option) => <li key={option}>{option}</li>)}</ol>
-                      </div>
-                    ))}
+                    <h3>Handwriting sketch</h3>
+                    <img className="saved-sketch" src={result.drawing} alt="Handwritten sketch saved with these notes" />
                   </section>
                 )}
+                {result.quiz_questions?.length > 0 && (
+                  <Quiz key={`${result.id}-${result.quiz_questions[0].question}`} questions={result.quiz_questions} onFinish={saveScore} />
+                )}
+                {result.review_on && <p className="next-review">Next revision: {formatDate(`${result.review_on}T00:00`, true)}</p>}
                 {result.is_demo && <p className="demo-notice">This local demo picks key sentences from your notes. Connect the team API to generate AI results.</p>}
                 <button className="text-button result-back-button" onClick={() => setPage('notes')}>← Back to My Notes</button>
               </article>
@@ -431,7 +669,7 @@ function App() {
                     </div>
                     <div className="history-actions">
                       <button className="text-button" onClick={() => openSavedAnalysis(item)}>Open</button>
-                      <button className="delete-button" onClick={() => deleteSavedAnalysis(item.id)} aria-label={`Delete ${item.title}`}>Delete</button>
+                      <button className="delete-button" onClick={() => deleteSavedAnalysis(item)} aria-label={`Delete ${item.title}`}>Delete</button>
                     </div>
                   </article>
                 ))}
@@ -439,10 +677,11 @@ function App() {
             )}
           </section>
         )}
+
       </main>
 
       {showFolderForm && (
-        <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setShowFolderForm(false) }}>
+        <div className="modal-backdrop" onKeyDown={(event) => { if (event.key === 'Escape') setShowFolderForm(false) }} onMouseDown={(event) => { if (event.target === event.currentTarget) setShowFolderForm(false) }}>
           <form className="folder-modal" role="dialog" aria-modal="true" aria-labelledby="folder-modal-title" onSubmit={addFolder}>
             <button type="button" className="modal-close" aria-label="Close" onClick={() => setShowFolderForm(false)}>×</button>
             <p className="eyebrow">ORGANIZE YOUR NOTES</p>
