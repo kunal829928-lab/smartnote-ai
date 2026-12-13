@@ -3,7 +3,6 @@ import './style.css'
 
 const HISTORY_KEY = 'smartnote-analysis-history'
 const FOLDERS_KEY = 'smartnote-folders'
-const TASKS_KEY = 'smartnote-tasks'
 const MAX_NOTE_LENGTH = 10_000
 const DAY = 86_400_000
 
@@ -297,7 +296,6 @@ function App() {
   const [notes, setNotes] = useState('')
   const [history, setHistory] = useState(() => readList(HISTORY_KEY, []))
   const [folders, setFolders] = useState(() => readList(FOLDERS_KEY, STARTER_FOLDERS))
-  const [tasks, setTasks] = useState(() => readList(TASKS_KEY, []))
   const [result, setResult] = useState(null)
   const [error, setError] = useState('')
   const [isLoading, setIsLoading] = useState(false)
@@ -308,8 +306,6 @@ function App() {
   const [folderId, setFolderId] = useState('')
   const [drawing, setDrawing] = useState('')
   const [saveFailed, setSaveFailed] = useState(false)
-  const [taskTitle, setTaskTitle] = useState('')
-  const [taskPriority, setTaskPriority] = useState('medium')
 
   useEffect(() => {
     try {
@@ -324,16 +320,7 @@ function App() {
     try { localStorage.setItem(FOLDERS_KEY, JSON.stringify(folders)) } catch { /* storage can be unavailable */ }
   }, [folders])
 
-  useEffect(() => {
-    try { localStorage.setItem(TASKS_KEY, JSON.stringify(tasks)) } catch { /* storage can be unavailable */ }
-  }, [tasks])
-
   const dueNotes = history.filter(isDue)
-  const sortedTasks = useMemo(() => [...tasks].sort((a, b) => {
-    if (a.completed !== b.completed) return Number(a.completed) - Number(b.completed)
-    const rank = { high: 0, medium: 1, low: 2 }
-    return rank[a.priority] - rank[b.priority]
-  }), [tasks])
 
   const shownNotes = useMemo(() => {
     const source = history.length > 0 ? history : SAMPLE_NOTES
@@ -422,23 +409,6 @@ function App() {
     if (result?.id === item.id) setResult(null)
   }
 
-  function addTask(event) {
-    event.preventDefault()
-    const title = taskTitle.trim()
-    if (!title) return
-    setTasks((current) => [...current, { id: newId(), title, priority: taskPriority, completed: false }])
-    setTaskTitle('')
-    setTaskPriority('medium')
-  }
-
-  function toggleTask(id) {
-    setTasks((current) => current.map((task) => task.id === id ? { ...task, completed: !task.completed } : task))
-  }
-
-  function deleteTask(id) {
-    setTasks((current) => current.filter((task) => task.id !== id))
-  }
-
   function addFolder(event) {
     event.preventDefault()
     const cleanName = folderName.trim()
@@ -488,10 +458,6 @@ function App() {
           <button className={`nav-item ${page === 'history' ? 'is-active' : ''}`} onClick={() => setPage('history')}>
             <span className="nav-symbol history-symbol" aria-hidden="true">◷</span> History
             <span className="nav-count">{history.length}</span>
-          </button>
-          <button className={`nav-item ${page === 'tasks' ? 'is-active' : ''}`} onClick={() => setPage('tasks')}>
-            <span className="nav-symbol" aria-hidden="true">✓</span> To-do list
-            <span className="nav-count">{tasks.filter((task) => !task.completed).length}</span>
           </button>
         </nav>
 
@@ -712,45 +678,6 @@ function App() {
           </section>
         )}
 
-        {page === 'tasks' && (
-          <section className="page-content" id="todo-list">
-            <div className="page-heading">
-              <p className="eyebrow">WORKSPACE / TASKS</p>
-              <h1>To-do list</h1>
-              <p className="page-description">Keep your next study steps clear and sorted by priority.</p>
-            </div>
-            <form className="task-form" onSubmit={addTask}>
-              <label className="sr-only" htmlFor="task-title">Task</label>
-              <input id="task-title" value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} placeholder="Add a study task…" maxLength={120} required />
-              <label className="sr-only" htmlFor="task-priority">Priority</label>
-              <select id="task-priority" value={taskPriority} onChange={(event) => setTaskPriority(event.target.value)}>
-                <option value="high">High priority</option>
-                <option value="medium">Medium priority</option>
-                <option value="low">Low priority</option>
-              </select>
-              <button className="primary-button" type="submit">＋ Add task</button>
-            </form>
-            {sortedTasks.length === 0 ? (
-              <div className="empty-state task-empty-state">
-                <h2>Nothing on your list yet</h2>
-                <p>Add a study task and choose how important it is.</p>
-              </div>
-            ) : (
-              <ul className="task-list">
-                {sortedTasks.map((task) => (
-                  <li className={`task-row ${task.completed ? 'task-completed' : ''}`} key={task.id}>
-                    <label className="task-check-label">
-                      <input type="checkbox" checked={task.completed} onChange={() => toggleTask(task.id)} aria-label={`${task.completed ? 'Reopen' : 'Complete'} ${task.title}`} />
-                      <span>{task.title}</span>
-                    </label>
-                    <span className={`priority-badge priority-${task.priority}`}>{task.priority} priority</span>
-                    <button className="delete-button" type="button" onClick={() => deleteTask(task.id)} aria-label={`Remove ${task.title}`}>Remove</button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-        )}
       </main>
 
       {showFolderForm && (
