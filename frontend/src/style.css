@@ -483,7 +483,7 @@ h1, h2, h3 { color: #f4eee7; }
 .sidebar-note { border-color: #514138; }
 .sidebar-note p, .topbar-context { color: #d0c3b8; }
 .status-dot { background: #e59a55; }
-.topbar-title, .topbar-context { color: #eee6de; }
+.topbar-context { color: #eee6de; }
 .search-box { border-color: #3b4b45; background: #202f2a; color: #d3c9c0; }
 .search-box:focus-within { border-color: #df806a; background: #22322d; box-shadow: 0 0 0 3px rgb(223 96 72 / 16%); }
 .search-box input { color: #f4eee7; }
